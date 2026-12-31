@@ -181,6 +181,7 @@ jobs:
           git -C drivers/QcaBluetooth checkout -q pr13
           git -C drivers/QcaBluetooth apply "$GITHUB_WORKSPACE/pen/qca_pr14_on_pr13.patch"
           cd ..
+          git -C device apply "$GITHUB_WORKSPACE/pen/pr200_sheng_power.patch"
           python3 - <<'PY'
           from pathlib import Path
           p = Path('device/board.toml')

@@ -1,0 +1,43 @@
+name: selector-check
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'firmware/selector/**'
+      - 'tools/gen_assets.py'
+      - 'tools/pack_dual_boot.py'
+      - '.github/workflows/selector-build.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm
+          clang --version
+          find /usr/lib/llvm-* -maxdepth 2 -name 'llvm-objcopy' | head
+
+      - name: Build selector
+        run: |
+          set -euo pipefail
+          LLVM_BIN=$(dirname "$(find /usr/lib/llvm-* -maxdepth 2 -name llvm-objcopy | head -1)")
+          echo "LLVM_BIN=$LLVM_BIN"
+          make -C firmware/selector all LLVM_BIN="$LLVM_BIN" AARCH64_CC=clang
+          ls -l firmware/selector/build/selector.bin
+          sha256sum firmware/selector/build/selector.bin
+
+      - name: Upload selector artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: selector-bin
+          path: firmware/selector/build/selector.bin
+          retention-days: 7
