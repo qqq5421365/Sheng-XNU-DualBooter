@@ -407,13 +407,6 @@ static inline void put_pixel(int x, int y, u32 c)
 	}
 }
 
-static void fill_rect(int x, int y, int w, int h, u32 c)
-{
-	int iy;
-	for (iy = 0; iy < h; iy++)
-		fill_span(y + iy, x, w, c);
-}
-
 static u32 isqrt32(u32 n)
 {
 	u32 x = 0, bit = 1u << 30;
