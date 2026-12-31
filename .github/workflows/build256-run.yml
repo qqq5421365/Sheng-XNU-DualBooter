@@ -205,11 +205,13 @@ jobs:
 
       - name: tools
         run: |
-          brew install dtc bison zstd
-          # llvm@17 has a Homebrew build dependency on cmake, which would force
-          # a very slow source build of cmake 4.5.1 on Intel. Install the bottle
-          # without its build-only dependencies.
-          brew install --ignore-dependencies llvm@17
+          brew install dtc bison
+          # The preinstalled zstd (1.5.x) satisfies llvm@17. Do not ask brew to
+          # touch it: upgrading zstd pulls a cmake build dependency, which would
+          # force a very slow source build of cmake 4.5.1 on Intel. Likewise,
+          # llvm@17's build-only dependencies (cmake, ninja, python@3.14) are not
+          # needed to pour its bottle.
+          HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --ignore-dependencies llvm@17
           LLVM_PREFIX=$(brew --prefix llvm@17)
           LLD_PREFIX="$LLVM_PREFIX"
           BISON_PREFIX=$(brew --prefix bison)
