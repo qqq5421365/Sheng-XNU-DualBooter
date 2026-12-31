@@ -1,0 +1,28 @@
+name: tool-probe2
+on:
+  push:
+    paths:
+      - .github/workflows/toolprobe2-run.yml
+jobs:
+  probe:
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: probe objcopy
+        run: |
+          uname -a
+          clang --version | head -1
+          OBJCOPY=$(xcrun --find llvm-objcopy 2>/dev/null || true)
+          echo "xcrun llvm-objcopy=$OBJCOPY"
+          if [ -n "$OBJCOPY" ]; then
+            "$OBJCOPY" --version | head -3
+          fi
+          for p in /usr/bin/objcopy /usr/bin/llvm-objcopy /usr/local/bin/llvm-objcopy; do
+            if [ -x "$p" ]; then echo "found $p"; "$p" --version | head -2; fi
+          done
+          printf 'static int f(void) __attribute__((constructor));\nstatic int f(void){return 0;}\nint g(void){return f();}\n' > /tmp/t.c
+          clang -c /tmp/t.c -o /tmp/t.o
+          set +e
+          "$OBJCOPY" --globalize-symbol=_f /tmp/t.o /tmp/t2.o; echo "globalize_rc=$?"
+          "$OBJCOPY" --remove-section=__DATA,__mod_init_func /tmp/t.o /tmp/t3.o; echo "remove_rc=$?"
+          "$OBJCOPY" --redefine-sym _f=_h /tmp/t.o /tmp/t4.o; echo "redefine_rc=$?"
