@@ -309,31 +309,50 @@ static void fb_clean(void)
 /* ---- minimal framebuffer drawing (3048x2032 XRGB/BGRA little-endian) -------- */
 #define C_BLACK		0xFF000000u
 #define C_WHITE		0xFFFFFFFFu
-#define C_TEXT_IDLE	0xFF8A8A8Au
-#define C_FOOTER	0xFFA0A0A0u
-#define C_TRACK		0xFF3A3A3Au
 
 #define ICON_SIZE	256
-#define FRAME_PAD	32
-#define FRAME_W		(ICON_SIZE + FRAME_PAD * 2 + 8)
-#define FRAME_H		(ICON_SIZE + FRAME_PAD * 2 + 16)
-#define FRAME_RADIUS	56
-#define FRAME_BW	4
+#define CARD_W		460
+#define CARD_H		620
+#define CARD_RADIUS	46
+#define CARD_Y		590
 #define COLUMN_SPACING	500
-#define ICON_Y		832
-#define FRAME_DROP_Y	14
-#define FRAME_Y		(ICON_Y - FRAME_PAD + FRAME_DROP_Y)
-#define LABEL_BOTTOM_Y	1124
+#define ICON_Y		660
+#define NAME_BOTTOM_Y	1012
+#define SUB_BOTTOM_Y	1068
+#define PILL_W		128
+#define PILL_H		44
+#define PILL_Y		614
+#define PILL_MARGIN	28
+#define UNDERLINE_W	88
+#define UNDERLINE_H	6
+#define UNDERLINE_Y	1134
+#define TITLE_BOTTOM_Y	332
+#define SUBTITLE_BOTTOM_Y 404
+#define BOOTMENU_BOTTOM_Y 194
+#define CAPTION_BOTTOM_Y 1352
+#define PROGRESS_Y	1404
+#define PROGRESS_SEG_W	132
+#define PROGRESS_SEG_H	12
+#define PROGRESS_GAP	18
+#define PROGRESS_SEGS	5
+#define KEYCAP_Y	1756
+#define KEYCAP_H	66
+#define KEYCAP_PAD	22
+#define BRAND_BOTTOM_Y	1970
 
-#define FOOTER_BOX_Y	1820
-#define FOOTER_BOX_H	60
+static u32 rgb_color(u32 r, u32 g, u32 b)
+{
+	return 0xFF000000u | (r << 16) | (g << 8) | b;
+}
 
-#define PROGRESS_X	1124
-#define PROGRESS_W	800
-#define PROGRESS_Y	1740
-#define PROGRESS_H	10
-#define BOOTING_BOX_Y	1715
-#define BOOTING_BOX_H	60
+static u32 accent_color(int idx)
+{
+	if (idx == MENU_ITEM_HYPEROS)
+		return rgb_color(255, 132, 74);
+	if (idx == MENU_ITEM_UNIXNU)
+		return rgb_color(118, 167, 255);
+	return rgb_color(86, 199, 184);
+}
 
 static u32 mix_color(u32 a, u32 b, u32 num, u32 den)
 {
@@ -378,6 +397,14 @@ static void fill_span(int y, int x, int w, u32 c)
 	}
 	if (w)
 		p[i] = c;
+}
+
+static inline void put_pixel(int x, int y, u32 c)
+{
+	if ((unsigned)x < (unsigned)FB_WIDTH && (unsigned)y < (unsigned)FB_HEIGHT) {
+		u64 addr = FB_BASE + (u64)y * FB_STRIDE + (u64)x * 4u;
+		*(volatile u32 *)(unsigned long)addr = c;
+	}
 }
 
 static void fill_rect(int x, int y, int w, int h, u32 c)
@@ -434,11 +461,108 @@ static void fill_rounded_rect(int x, int y, int w, int h, int r, u32 c)
 	}
 }
 
-static inline void put_pixel(int x, int y, u32 c)
+static void draw_rounded_outline(int x, int y, int w, int h, int r, int bw, u32 c)
 {
-	if ((unsigned)x < (unsigned)FB_WIDTH && (unsigned)y < (unsigned)FB_HEIGHT) {
-		u64 addr = FB_BASE + (u64)y * FB_STRIDE + (u64)x * 4u;
-		*(volatile u32 *)(unsigned long)addr = c;
+	int iy;
+	for (iy = 0; iy < h; iy++) {
+		int oi = corner_inset(iy, h, r);
+		int ol = x + oi;
+		int oright = x + w - oi;
+
+		if (iy >= bw && iy < h - bw) {
+			int ii = corner_inset(iy - bw, h - 2 * bw, r - bw);
+			int il = x + bw + ii;
+			int ir = x + w - bw - ii;
+			if (il > ol)
+				fill_span(y + iy, ol, il - ol, c);
+			if (oright > ir)
+				fill_span(y + iy, ir, oright - ir, c);
+		} else if (oright > ol) {
+			fill_span(y + iy, ol, oright - ol, c);
+		}
+	}
+}
+
+static u32 bg_base(int y)
+{
+	u32 t = (u32)y * 255u / (u32)(FB_HEIGHT - 1);
+	u32 r = 5u + (7u * t) / 255u;
+	u32 g = 7u + (12u * t) / 255u;
+	u32 b = 14u + (19u * t) / 255u;
+	return rgb_color(r, g, b);
+}
+
+static u32 bg_glow(int x, int y)
+{
+	int dx = x - FB_WIDTH / 2;
+	int dy = y - 900;
+	u64 dx2, dy2;
+	u32 a;
+
+	if (dx < 0)
+		dx = -dx;
+	if (dy < 0)
+		dy = -dy;
+	if (dx >= 1100 || dy >= 780)
+		return 0;
+	dx2 = (u64)(u32)dx * (u32)dx;
+	dy2 = (u64)(u32)dy * (u32)dy;
+	a = (u32)(dx2 * 255u / (1100u * 1100u) + dy2 * 255u / (780u * 780u));
+	if (a >= 255u)
+		return 0;
+	return 255u - a;
+}
+
+static u32 bg_add(u32 base, u32 factor)
+{
+	u32 r = (base >> 16) & 255u;
+	u32 g = (base >> 8) & 255u;
+	u32 b = base & 255u;
+	r += (u32)((u64)12u * factor / 255u);
+	g += (u32)((u64)21u * factor / 255u);
+	b += (u32)((u64)44u * factor / 255u);
+	return rgb_color(r, g, b);
+}
+
+static u32 bg_pixel(int x, int y)
+{
+	u32 base = bg_base(y);
+	u32 f = bg_glow(x, y);
+	return f ? bg_add(base, f) : base;
+}
+
+static void bg_fill_all(void)
+{
+	int y, x;
+	for (y = 0; y < FB_HEIGHT; y++)
+		fill_span(y, 0, FB_WIDTH, bg_base(y));
+	for (y = 900 - 780; y < 900 + 780; y++) {
+		if (y < 0 || y >= FB_HEIGHT)
+			continue;
+		for (x = FB_WIDTH / 2 - 1100; x < FB_WIDTH / 2 + 1100; x++) {
+			u32 f;
+			if (x < 0 || x >= FB_WIDTH)
+				continue;
+			f = bg_glow(x, y);
+			if (f)
+				put_pixel(x, y, bg_add(bg_base(y), f));
+		}
+	}
+}
+
+static void bg_fill_rect(int x, int y, int w, int h)
+{
+	int iy, ix;
+	for (iy = 0; iy < h; iy++) {
+		int py = y + iy;
+		if (py < 0 || py >= FB_HEIGHT)
+			continue;
+		for (ix = 0; ix < w; ix++) {
+			int px = x + ix;
+			if (px < 0 || px >= FB_WIDTH)
+				continue;
+			put_pixel(px, py, bg_pixel(px, py));
+		}
 	}
 }
 
@@ -466,19 +590,24 @@ static void draw_sprite(u32 off, u32 len, int sw, int sh, int dx, int dy, u32 fg
 	(void)sh;
 }
 
-static void draw_sprite_centered(u32 off, u32 len, int sw, int sh, int cx, int box_y, int box_h, u32 fg, u32 bg)
+static void draw_sprite_bottom_left(u32 off, u32 len, int sw, int sh, int x, int bottom_y, u32 fg, u32 bg)
 {
-	int dx = cx - sw / 2;
-	int dy = box_y + (box_h - sh) / 2;
-	draw_sprite(off, len, sw, sh, dx, dy, fg, bg);
+	draw_sprite(off, len, sw, sh, x, bottom_y - (sh - 4), fg, bg);
 }
 
-/* Generated text sprites are cropped ink + 3 px padding; last ink row = h - 4. */
 static void draw_sprite_bottom_centered(u32 off, u32 len, int sw, int sh, int cx, int bottom_y, u32 fg, u32 bg)
 {
-	int dx = cx - sw / 2;
-	int dy = bottom_y - (sh - 4);
-	draw_sprite(off, len, sw, sh, dx, dy, fg, bg);
+	draw_sprite_bottom_left(off, len, sw, sh, cx - sw / 2, bottom_y, fg, bg);
+}
+
+static void draw_sprite_centered(u32 off, u32 len, int sw, int sh, int cx, int box_y, int box_h, u32 fg, u32 bg)
+{
+	draw_sprite(off, len, sw, sh, cx - sw / 2, box_y + (box_h - sh) / 2, fg, bg);
+}
+
+static void draw_sprite_box_centered(u32 off, u32 len, int sw, int sh, int x, int y, int w, int h, u32 fg, u32 bg)
+{
+	draw_sprite(off, len, sw, sh, x + (w - sw) / 2, y + (h - sh) / 2, fg, bg);
 }
 
 static u32 rgb565_expand(u32 v)
@@ -515,7 +644,8 @@ static void draw_icon(u32 pal_off, u32 pal_count, u32 data_off, u32 data_len, in
 			idx = blob[data_off + i++];
 			c = icon_color(pal_off, pal_count, idx);
 			while (run-- && y < ICON_SIZE) {
-				put_pixel(dx + x, dy + y, c);
+				if (c != C_BLACK)
+					put_pixel(dx + x, dy + y, c);
 				if (++x == ICON_SIZE) {
 					x = 0;
 					y++;
@@ -526,7 +656,8 @@ static void draw_icon(u32 pal_off, u32 pal_count, u32 data_off, u32 data_len, in
 			while (lit-- && y < ICON_SIZE && i < data_len) {
 				u8 idx = blob[data_off + i++];
 				u32 c = icon_color(pal_off, pal_count, idx);
-				put_pixel(dx + x, dy + y, c);
+				if (c != C_BLACK)
+					put_pixel(dx + x, dy + y, c);
 				if (++x == ICON_SIZE) {
 					x = 0;
 					y++;
@@ -558,119 +689,241 @@ static void draw_icon_only(int idx)
 			  UNXNU_ICON_RECOVERY_DATA_OFF, UNXNU_ICON_RECOVERY_DATA_LEN, ix, iy);
 }
 
-static void draw_icon_label(int idx, int active)
+static void draw_card_label(int idx, int active)
 {
 	int cx = column_center(idx);
-	u32 fg = active ? C_WHITE : C_TEXT_IDLE;
+	u32 fg = active ? C_WHITE : rgb_color(210, 218, 232);
+	u32 sub = active ? rgb_color(170, 182, 204) : rgb_color(150, 160, 178);
+	u32 bg = active ? rgb_color(23, 37, 58) : rgb_color(15, 21, 33);
 
-	if (idx == MENU_ITEM_HYPEROS)
+	if (idx == MENU_ITEM_HYPEROS) {
 		draw_sprite_bottom_centered(UNXNU_SPR_HYPEROS_NAME_OFF, UNXNU_SPR_HYPEROS_NAME_LEN,
 					    UNXNU_SPR_HYPEROS_NAME_W, UNXNU_SPR_HYPEROS_NAME_H,
-					    cx, LABEL_BOTTOM_Y, fg, C_BLACK);
-	else if (idx == MENU_ITEM_UNIXNU)
-		draw_sprite_bottom_centered(UNXNU_SPR_UNIXNU_NAME_OFF, UNXNU_SPR_UNIXNU_NAME_LEN,
-					    UNXNU_SPR_UNIXNU_NAME_W, UNXNU_SPR_UNIXNU_NAME_H,
-					    cx, LABEL_BOTTOM_Y, fg, C_BLACK);
-	else
+					    cx, NAME_BOTTOM_Y, fg, bg);
+		draw_sprite_bottom_centered(UNXNU_SPR_HYPEROS_SUB_OFF, UNXNU_SPR_HYPEROS_SUB_LEN,
+					    UNXNU_SPR_HYPEROS_SUB_W, UNXNU_SPR_HYPEROS_SUB_H,
+					    cx, SUB_BOTTOM_Y, sub, bg);
+	} else if (idx == MENU_ITEM_UNIXNU) {
+		draw_sprite_bottom_centered(UNXNU_SPR_MACOS_NAME_OFF, UNXNU_SPR_MACOS_NAME_LEN,
+					    UNXNU_SPR_MACOS_NAME_W, UNXNU_SPR_MACOS_NAME_H,
+					    cx, NAME_BOTTOM_Y, fg, bg);
+		draw_sprite_bottom_centered(UNXNU_SPR_MACOS_SUB_OFF, UNXNU_SPR_MACOS_SUB_LEN,
+					    UNXNU_SPR_MACOS_SUB_W, UNXNU_SPR_MACOS_SUB_H,
+					    cx, SUB_BOTTOM_Y, sub, bg);
+	} else {
 		draw_sprite_bottom_centered(UNXNU_SPR_RECOVERY_NAME_OFF, UNXNU_SPR_RECOVERY_NAME_LEN,
 					    UNXNU_SPR_RECOVERY_NAME_W, UNXNU_SPR_RECOVERY_NAME_H,
-					    cx, LABEL_BOTTOM_Y, fg, C_BLACK);
+					    cx, NAME_BOTTOM_Y, fg, bg);
+		draw_sprite_bottom_centered(UNXNU_SPR_RECOVERY_SUB_OFF, UNXNU_SPR_RECOVERY_SUB_LEN,
+					    UNXNU_SPR_RECOVERY_SUB_W, UNXNU_SPR_RECOVERY_SUB_H,
+					    cx, SUB_BOTTOM_Y, sub, bg);
+	}
 }
 
-/*
- * Draw only the rounded-rect ring pixels (outer span minus inner span), never
- * filling the whole rectangle. This prevents a flash on live framebuffer
- * scanout while changing selection, and keeps icon pixels untouched.
- */
-static void draw_frame_outline(int idx, u32 color)
+static void draw_card(int idx, int active)
 {
 	int cx = column_center(idx);
-	int fx = cx - FRAME_W / 2;
-	int fy = FRAME_Y;
-	int iy;
+	int x = cx - CARD_W / 2;
+	u32 fill = active ? rgb_color(23, 37, 58) : rgb_color(15, 21, 33);
+	u32 border = active ? accent_color(idx) : rgb_color(32, 43, 58);
 
-	for (iy = 0; iy < FRAME_H; iy++) {
-		int oi = corner_inset(iy, FRAME_H, FRAME_RADIUS);
-		int ol = fx + oi;
-		int oright = fx + FRAME_W - oi;
-
-		if (iy >= FRAME_BW && iy < FRAME_H - FRAME_BW) {
-			int ii = corner_inset(iy - FRAME_BW, FRAME_H - 2 * FRAME_BW,
-					      FRAME_RADIUS - FRAME_BW);
-			int il = fx + FRAME_BW + ii;
-			int ir = fx + FRAME_W - FRAME_BW - ii;
-			if (il > ol)
-				fill_span(fy + iy, ol, il - ol, color);
-			if (oright > ir)
-				fill_span(fy + iy, ir, oright - ir, color);
-		} else if (oright > ol) {
-			fill_span(fy + iy, ol, oright - ol, color);
-		}
+	fill_rounded_rect(x, CARD_Y, CARD_W, CARD_H, CARD_RADIUS, fill);
+	draw_rounded_outline(x, CARD_Y, CARD_W, CARD_H, CARD_RADIUS, active ? 3 : 2, border);
+	draw_icon_only(idx);
+	draw_card_label(idx, active);
+	if (active) {
+		int px = cx + CARD_W / 2 - PILL_MARGIN - PILL_W;
+		u32 accent = accent_color(idx);
+		fill_rounded_rect(px, PILL_Y, PILL_W, PILL_H, PILL_H / 2, accent);
+		draw_sprite_box_centered(UNXNU_SPR_NOW_PILL_OFF, UNXNU_SPR_NOW_PILL_LEN,
+					 UNXNU_SPR_NOW_PILL_W, UNXNU_SPR_NOW_PILL_H,
+					 px, PILL_Y, PILL_W, PILL_H, C_WHITE, accent);
+		fill_rounded_rect(cx - UNDERLINE_W / 2, UNDERLINE_Y, UNDERLINE_W, UNDERLINE_H,
+				  UNDERLINE_H / 2, accent);
 	}
+}
+
+static void draw_title(void)
+{
+	u32 bg = bg_base(260);
+	draw_sprite_bottom_centered(UNXNU_SPR_BOOT_MENU_OFF, UNXNU_SPR_BOOT_MENU_LEN,
+				    UNXNU_SPR_BOOT_MENU_W, UNXNU_SPR_BOOT_MENU_H,
+				    FB_WIDTH / 2, BOOTMENU_BOTTOM_Y,
+				    rgb_color(138, 150, 170), bg);
+	draw_sprite_bottom_centered(UNXNU_SPR_TITLE_OFF, UNXNU_SPR_TITLE_LEN,
+				    UNXNU_SPR_TITLE_W, UNXNU_SPR_TITLE_H,
+				    FB_WIDTH / 2, TITLE_BOTTOM_Y,
+				    rgb_color(240, 244, 252), bg);
+	draw_sprite_bottom_centered(UNXNU_SPR_SUBTITLE_OFF, UNXNU_SPR_SUBTITLE_LEN,
+				    UNXNU_SPR_SUBTITLE_W, UNXNU_SPR_SUBTITLE_H,
+				    FB_WIDTH / 2, SUBTITLE_BOTTOM_Y,
+				    rgb_color(152, 164, 184), bg);
+}
+
+static int caption_seconds(u32 permille)
+{
+	u32 s = (permille * (u32)MENU_TIMEOUT_SEC + 999u) / 1000u;
+	return (int)(s > 5u ? 5u : s);
+}
+
+static void draw_caption(int sec)
+{
+	int total = UNXNU_SPR_DIGIT_0_W + 8 + UNXNU_SPR_CD_SECONDS_W + 8 + UNXNU_SPR_CD_HINT_W;
+	int x = FB_WIDTH / 2 - total / 2;
+	u32 bg = bg_base(CAPTION_BOTTOM_Y - 20);
+	u32 white = rgb_color(228, 234, 244);
+	u32 hint = rgb_color(150, 160, 178);
+
+	switch (sec) {
+	case 0:
+		draw_sprite_bottom_left(UNXNU_SPR_DIGIT_0_OFF, UNXNU_SPR_DIGIT_0_LEN,
+					UNXNU_SPR_DIGIT_0_W, UNXNU_SPR_DIGIT_0_H,
+					x, CAPTION_BOTTOM_Y, white, bg);
+		break;
+	case 1:
+		draw_sprite_bottom_left(UNXNU_SPR_DIGIT_1_OFF, UNXNU_SPR_DIGIT_1_LEN,
+					UNXNU_SPR_DIGIT_1_W, UNXNU_SPR_DIGIT_1_H,
+					x, CAPTION_BOTTOM_Y, white, bg);
+		break;
+	case 2:
+		draw_sprite_bottom_left(UNXNU_SPR_DIGIT_2_OFF, UNXNU_SPR_DIGIT_2_LEN,
+					UNXNU_SPR_DIGIT_2_W, UNXNU_SPR_DIGIT_2_H,
+					x, CAPTION_BOTTOM_Y, white, bg);
+		break;
+	case 3:
+		draw_sprite_bottom_left(UNXNU_SPR_DIGIT_3_OFF, UNXNU_SPR_DIGIT_3_LEN,
+					UNXNU_SPR_DIGIT_3_W, UNXNU_SPR_DIGIT_3_H,
+					x, CAPTION_BOTTOM_Y, white, bg);
+		break;
+	case 4:
+		draw_sprite_bottom_left(UNXNU_SPR_DIGIT_4_OFF, UNXNU_SPR_DIGIT_4_LEN,
+					UNXNU_SPR_DIGIT_4_W, UNXNU_SPR_DIGIT_4_H,
+					x, CAPTION_BOTTOM_Y, white, bg);
+		break;
+	default:
+		draw_sprite_bottom_left(UNXNU_SPR_DIGIT_5_OFF, UNXNU_SPR_DIGIT_5_LEN,
+					UNXNU_SPR_DIGIT_5_W, UNXNU_SPR_DIGIT_5_H,
+					x, CAPTION_BOTTOM_Y, white, bg);
+		break;
+	}
+	x += UNXNU_SPR_DIGIT_0_W + 8;
+	draw_sprite_bottom_left(UNXNU_SPR_CD_SECONDS_OFF, UNXNU_SPR_CD_SECONDS_LEN,
+				UNXNU_SPR_CD_SECONDS_W, UNXNU_SPR_CD_SECONDS_H,
+				x, CAPTION_BOTTOM_Y, white, bg);
+	x += UNXNU_SPR_CD_SECONDS_W + 8;
+	draw_sprite_bottom_left(UNXNU_SPR_CD_HINT_OFF, UNXNU_SPR_CD_HINT_LEN,
+				UNXNU_SPR_CD_HINT_W, UNXNU_SPR_CD_HINT_H,
+				x, CAPTION_BOTTOM_Y, hint, bg);
 }
 
 static void draw_progress(int sel, u32 permille)
 {
-	int fill_w;
-	int r;
-	(void)sel;
-	if (permille > 1000u)
-		permille = 1000u;
-	/* No outer box: dark-gray rounded track with a white remaining-time fill. */
-	fill_rounded_rect(PROGRESS_X, PROGRESS_Y, PROGRESS_W, PROGRESS_H, PROGRESS_H / 2, C_TRACK);
-	fill_w = (int)((u64)PROGRESS_W * permille / 1000u);
-	if (fill_w > 0) {
-		r = PROGRESS_H / 2;
-		if (fill_w < PROGRESS_H)
-			r = fill_w / 2;
-		fill_rounded_rect(PROGRESS_X, PROGRESS_Y, fill_w, PROGRESS_H, r, C_WHITE);
-	}
+	int total = PROGRESS_SEGS * PROGRESS_SEG_W + (PROGRESS_SEGS - 1) * PROGRESS_GAP;
+	int x0 = FB_WIDTH / 2 - total / 2;
+	u32 lit = accent_color(sel);
+	u32 dim = rgb_color(52, 60, 80);
+	u32 filled = (permille * PROGRESS_SEGS + 999u) / 1000u;
+	int i;
+
+	for (i = 0; i < PROGRESS_SEGS; i++)
+		fill_rounded_rect(x0 + i * (PROGRESS_SEG_W + PROGRESS_GAP), PROGRESS_Y,
+				  PROGRESS_SEG_W, PROGRESS_SEG_H, PROGRESS_SEG_H / 2,
+				  (u32)i < filled ? lit : dim);
+}
+
+static void ui_clear_caption(void)
+{
+	bg_fill_rect(FB_WIDTH / 2 - 340, CAPTION_BOTTOM_Y - 66, 680, 86);
+}
+
+static void ui_clear_progress(void)
+{
+	bg_fill_rect(FB_WIDTH / 2 - 380, PROGRESS_Y - 8, 760, 28);
+}
+
+static void draw_footer(void)
+{
+	int k1 = UNXNU_SPR_FOOTER_VOL_W + KEYCAP_PAD * 2;
+	int k2 = UNXNU_SPR_FOOTER_POWER_W + KEYCAP_PAD * 2;
+	int sw = UNXNU_SPR_FOOTER_SWITCH_W;
+	int cf = UNXNU_SPR_FOOTER_CONFIRM_W;
+	int total = k1 + 14 + sw + 40 + k2 + 14 + cf;
+	int x = FB_WIDTH / 2 - total / 2;
+	u32 border = rgb_color(64, 78, 104);
+	u32 keyfill = rgb_color(13, 18, 30);
+	u32 keytext = rgb_color(232, 238, 248);
+	u32 labtext = rgb_color(160, 170, 186);
+	u32 bg = bg_base(KEYCAP_Y + KEYCAP_H / 2);
+
+	fill_rounded_rect(x, KEYCAP_Y, k1, KEYCAP_H, 18, keyfill);
+	draw_rounded_outline(x, KEYCAP_Y, k1, KEYCAP_H, 18, 2, border);
+	draw_sprite_centered(UNXNU_SPR_FOOTER_VOL_OFF, UNXNU_SPR_FOOTER_VOL_LEN,
+			     UNXNU_SPR_FOOTER_VOL_W, UNXNU_SPR_FOOTER_VOL_H,
+			     x + k1 / 2, KEYCAP_Y, KEYCAP_H, keytext, keyfill);
+	x += k1 + 14;
+	draw_sprite_centered(UNXNU_SPR_FOOTER_SWITCH_OFF, UNXNU_SPR_FOOTER_SWITCH_LEN,
+			     UNXNU_SPR_FOOTER_SWITCH_W, UNXNU_SPR_FOOTER_SWITCH_H,
+			     x + sw / 2, KEYCAP_Y, KEYCAP_H, labtext, bg);
+	x += sw + 40;
+	fill_rounded_rect(x, KEYCAP_Y, k2, KEYCAP_H, 18, keyfill);
+	draw_rounded_outline(x, KEYCAP_Y, k2, KEYCAP_H, 18, 2, border);
+	draw_sprite_centered(UNXNU_SPR_FOOTER_POWER_OFF, UNXNU_SPR_FOOTER_POWER_LEN,
+			     UNXNU_SPR_FOOTER_POWER_W, UNXNU_SPR_FOOTER_POWER_H,
+			     x + k2 / 2, KEYCAP_Y, KEYCAP_H, keytext, keyfill);
+	x += k2 + 14;
+	draw_sprite_centered(UNXNU_SPR_FOOTER_CONFIRM_OFF, UNXNU_SPR_FOOTER_CONFIRM_LEN,
+			     UNXNU_SPR_FOOTER_CONFIRM_W, UNXNU_SPR_FOOTER_CONFIRM_H,
+			     x + cf / 2, KEYCAP_Y, KEYCAP_H, labtext, bg);
+}
+
+static void draw_brand(void)
+{
+	draw_sprite_bottom_centered(UNXNU_SPR_BRAND_OFF, UNXNU_SPR_BRAND_LEN,
+				    UNXNU_SPR_BRAND_W, UNXNU_SPR_BRAND_H,
+				    FB_WIDTH / 2, BRAND_BOTTOM_Y,
+				    rgb_color(100, 112, 132), bg_base(BRAND_BOTTOM_Y - 10));
 }
 
 static void ui_draw_scene(int sel, u32 permille)
 {
-	fill_rect(0, 0, FB_WIDTH, FB_HEIGHT, C_BLACK);
-	draw_icon_only(MENU_ITEM_HYPEROS);
-	draw_icon_only(MENU_ITEM_UNIXNU);
-	draw_icon_only(MENU_ITEM_RECOVERY);
-	draw_icon_label(MENU_ITEM_HYPEROS, sel == MENU_ITEM_HYPEROS);
-	draw_icon_label(MENU_ITEM_UNIXNU, sel == MENU_ITEM_UNIXNU);
-	draw_icon_label(MENU_ITEM_RECOVERY, sel == MENU_ITEM_RECOVERY);
-	draw_frame_outline(sel, C_TEXT_IDLE);
-	draw_sprite_centered(UNXNU_SPR_FOOTER_OFF, UNXNU_SPR_FOOTER_LEN,
-			     UNXNU_SPR_FOOTER_W, UNXNU_SPR_FOOTER_H,
-			     FB_WIDTH / 2, FOOTER_BOX_Y, FOOTER_BOX_H, C_FOOTER, C_BLACK);
+	int idx;
+
+	bg_fill_all();
+	draw_title();
+	for (idx = 0; idx < MENU_ITEM_COUNT; idx++)
+		draw_card(idx, idx == sel);
+	draw_caption(caption_seconds(permille));
 	draw_progress(sel, permille);
+	draw_footer();
+	draw_brand();
 }
 
 static void ui_redraw_cards(int sel)
 {
-	/* Move only the outline/label colors; icons stay in place. */
-	draw_frame_outline(MENU_ITEM_HYPEROS, C_BLACK);
-	draw_frame_outline(MENU_ITEM_UNIXNU, C_BLACK);
-	draw_frame_outline(MENU_ITEM_RECOVERY, C_BLACK);
-	draw_icon_label(MENU_ITEM_HYPEROS, sel == MENU_ITEM_HYPEROS);
-	draw_icon_label(MENU_ITEM_UNIXNU, sel == MENU_ITEM_UNIXNU);
-	draw_icon_label(MENU_ITEM_RECOVERY, sel == MENU_ITEM_RECOVERY);
-	draw_frame_outline(sel, C_TEXT_IDLE);
+	int idx;
+
+	for (idx = 0; idx < MENU_ITEM_COUNT; idx++) {
+		int cx = column_center(idx);
+		bg_fill_rect(cx - CARD_W / 2 - 6, CARD_Y - 8, CARD_W + 12, CARD_H + 16);
+	}
+	for (idx = 0; idx < MENU_ITEM_COUNT; idx++)
+		draw_card(idx, idx == sel);
 }
 
 static void ui_hide_progress(void)
 {
-	fill_rect(PROGRESS_X, PROGRESS_Y, PROGRESS_W, PROGRESS_H, C_BLACK);
+	ui_clear_caption();
+	ui_clear_progress();
 }
 
 static void ui_show_booting(void)
 {
-	int fdx = (FB_WIDTH - UNXNU_SPR_FOOTER_W) / 2;
-	int fdy = FOOTER_BOX_Y + (FOOTER_BOX_H - UNXNU_SPR_FOOTER_H) / 2;
-
-	/* Remove the progress bar and key hints, then show Booting... in the bar slot. */
-	fill_rect(PROGRESS_X, PROGRESS_Y, PROGRESS_W, PROGRESS_H, C_BLACK);
-	fill_rect(fdx, fdy, UNXNU_SPR_FOOTER_W, UNXNU_SPR_FOOTER_H, C_BLACK);
+	ui_clear_caption();
+	ui_clear_progress();
 	draw_sprite_centered(UNXNU_SPR_BOOTING_OFF, UNXNU_SPR_BOOTING_LEN,
 			     UNXNU_SPR_BOOTING_W, UNXNU_SPR_BOOTING_H,
-			     FB_WIDTH / 2, BOOTING_BOX_Y, BOOTING_BOX_H, C_WHITE, C_BLACK);
+			     FB_WIDTH / 2, PROGRESS_Y - 44, 90, C_WHITE,
+			     bg_base(PROGRESS_Y));
 }
 
 /* ---- graphical menu loop ---------------------------------------------------- */
@@ -682,6 +935,7 @@ static int menu_run(int pon, int gpio, int initial_sel)
 	u64 deadline;
 	u32 raw, pressed, permille, last_permille = 1000;
 	int sel = initial_sel;
+	int last_sec = caption_seconds(1000);
 	int auto_boot = 1;
 
 	ui_draw_scene(sel, 1000);
@@ -712,7 +966,6 @@ static int menu_run(int pon, int gpio, int initial_sel)
 				}
 			}
 		}
-
 		if (!auto_boot)
 			continue;
 		now = ticks();
@@ -723,7 +976,14 @@ static int menu_run(int pon, int gpio, int initial_sel)
 		if (permille > 1000u)
 			permille = 1000u;
 		if (last_permille - permille >= 10u) {
+			int sec = caption_seconds(permille);
+			ui_clear_progress();
 			draw_progress(sel, permille);
+			if (sec != last_sec) {
+				ui_clear_caption();
+				draw_caption(sec);
+				last_sec = sec;
+			}
 			last_permille = permille;
 		}
 	}

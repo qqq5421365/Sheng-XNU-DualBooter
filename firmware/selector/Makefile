@@ -40,8 +40,8 @@ $(BUILD)/selector.o: selector.c $(HEADERS) | $(BUILD)
 $(BUILD)/selector.bin: $(BUILD)/selector.o
 	$(LLVM_OBJCOPY) -O binary --only-section=.text $< $@
 	@size=$$(wc -c < $@ | tr -d ' '); \
-	if [ "$$size" -le 8192 ] || [ "$$size" -gt 65536 ] || [ $$((size % 4)) -ne 0 ]; then \
-		echo "Invalid selector size: $$size bytes (must be >8192, <=65536, multiple of 4)"; exit 1; fi; \
+	if [ "$$size" -le 8192 ] || [ "$$size" -gt 131072 ] || [ $$((size % 4)) -ne 0 ]; then \
+		echo "Invalid selector size: $$size bytes (must be >8192, <=131072, multiple of 4)"; exit 1; fi; \
 	grep -a -q 'PIANO-UEFI-SEL1' $@ || { echo "Missing PIANO-UEFI-SEL1 metadata"; exit 1; }; \
 	echo "selector.bin: $$size bytes"
 
