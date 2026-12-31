@@ -196,6 +196,20 @@ jobs:
           p.write_text(s[:j] + line + s[k:])
           PY
 
+      - name: set original 1TB userdata geometry
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          path = Path('device/board.toml')
+          text = path.read_text()
+          text, n1 = re.subn(r'("first_lba"\s*=\s*)\d+', lambda m: f"{m.group(1)}3094592", text, count=1)
+          text, n2 = re.subn(r'("last_lba"\s*=\s*)\d+', lambda m: f"{m.group(1)}257745914", text, count=1)
+          if n1 != 1 or n2 != 1:
+              raise SystemExit(f'could not patch board.toml geometry (first={n1}, last={n2})')
+          path.write_text(text)
+          print('original userdata geometry: 3094592..257745914')
+          PY
       - name: patch UniXNU-sheng for unixnu partition
         id: dualpatches
         env:
