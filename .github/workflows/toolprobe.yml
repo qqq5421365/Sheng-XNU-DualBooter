@@ -1,0 +1,30 @@
+name: tool-probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: macos-26-intel
+    steps:
+      - name: probe tools
+        run: |
+          set +e
+          sw_vers
+          uname -a
+          echo "--- command probe ---"
+          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput mformat mcopy ipsw unifdef zstd pkgconf pkg-config rustup cargo brew aea compression_tool python3; do
+            printf '%s: ' "$t"; command -v "$t" || echo MISSING
+          done
+          echo "--- versions ---"
+          clang --version | head -2
+          cmake --version | head -1
+          ninja --version
+          echo "--- brew list ---"
+          brew list --versions
+          echo "--- brew prefix probes ---"
+          brew --prefix llvm; echo "llvm_rc=$?"
+          brew --prefix lld; echo "lld_rc=$?"
+          brew --prefix openssl@3; echo "openssl_rc=$?"
+          echo "--- /usr/local/opt ---"
+          ls /usr/local/opt 2>/dev/null | head -80
