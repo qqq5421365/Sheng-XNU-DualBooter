@@ -1,0 +1,17 @@
+{
+  "inputs": {
+    "data_ramdisk": {
+      "path": "/Users/runner/work/Sheng-XNU-DualBooter/Sheng-XNU-DualBooter/UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr",
+      "sha256": "99e05f7b0f7504aad865026317a51e08d0f503754570bcf28075a27527c4e621"
+    },
+    "trust_cache": {
+      "path": "/Users/runner/work/Sheng-XNU-DualBooter/Sheng-XNU-DualBooter/UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/owner-trust.bundle",
+      "sha256": "373f0604d7e236812e02b35d215acc4de48d3bc6dc568cf70cc8472198c6fb80"
+    },
+    "gpu_addon": {
+      "path": "/Users/runner/work/Sheng-XNU-DualBooter/Sheng-XNU-DualBooter/UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/fingerprint-addon.bin",
+      "sha256": "b58ef6970f835e3d2a138bc62aef10c2d85c52e3dab2a3a21a89ce42b512e642"
+    }
+  },
+  "data_volume_uuid": "E08ACE07-2315-44D5-8E41-A83B9BFE91CA"
+}
