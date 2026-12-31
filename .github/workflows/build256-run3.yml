@@ -1,0 +1,477 @@
+name: build256-run-dualboot3
+# Adapted from UniXNU/UniXNU-sheng .github/workflows/package.yml
+# (2026-12-23 main, commit 7ef60815836d540da312697b89712956094d2a77) with a
+# user-selected macOS unixnu partition size and DualBooter combined images.
+# macos_partition_gib must be an integer >= 64 GiB; default is 128 GiB.
+
+# scripts/package.sh of this repository on a macOS runner, with UniXNU, NativeMetal
+# and uefi-sheng checkouts beside it. Works zero-config on forks: uses public default
+# platform seed 00000001 (with aks-data-identity=2 generating a unique per-device AKS
+# identity on first boot) and default account unixnu/password when secrets are unset.
+
+on:
+  push:
+    paths:
+      - '.github/workflows/build256-run3.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: final256-${{ github.ref }}-macos-16k
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: macos-26-intel
+    timeout-minutes: 360
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - name: resolve refs and build paths
+        id: refs
+        env:
+          INPUT_UNIXNU_REF: ''
+          BRANCH_NAME: ${{ github.ref_name }}
+          OS_INPUT: macos
+          PAGE_INPUT: 16k
+        run: |
+          resolve_ref() {
+            local repo="$1"
+            local override="$2"
+            if [ -n "$override" ]; then
+              echo "$override"
+              return
+            fi
+            if [ -n "$BRANCH_NAME" ] && git ls-remote --exit-code --heads "https://github.com/$repo.git" "$BRANCH_NAME" >/dev/null 2>&1; then
+              echo "$BRANCH_NAME"
+            else
+              echo "main"
+            fi
+          }
+          UNIXNU_REF=$(resolve_ref "UniXNU/UniXNU" "$INPUT_UNIXNU_REF")
+          NATIVEMETAL_REF=$(resolve_ref "UniXNU/NativeMetal" "")
+          EFFECTIVE_PAGE="$PAGE_INPUT"
+          case "$OS_INPUT" in
+            macos)
+              OS_DIR="macos-27.3-26C5035r"
+              CFG_DIR=$([ "$EFFECTIVE_PAGE" = "4k" ] && echo "sheng_macos_4k" || echo "sheng_macos")
+              USES_SEED="true"
+              ;;
+            27)
+              OS_DIR="ipados-27.0.1-24A446"
+              CFG_DIR=$([ "$EFFECTIVE_PAGE" = "4k" ] && echo "sheng_ipados27_4k" || echo "sheng_ipados27")
+              USES_SEED="true"
+              ;;
+            26)
+              OS_DIR="ipados-26.2-23F84"
+              CFG_DIR="sheng_ipados26"
+              EFFECTIVE_PAGE="4k"
+              USES_SEED="false"
+              ;;
+            17)
+              OS_DIR="ipados-17.0-21A5248v"
+              CFG_DIR="sheng"
+              EFFECTIVE_PAGE="4k"
+              USES_SEED="false"
+              ;;
+          esac
+          {
+            echo "unixnu_ref=$UNIXNU_REF"
+            echo "nativemetal_ref=$NATIVEMETAL_REF"
+            echo "os_dir=$OS_DIR"
+            echo "cfg_dir=$CFG_DIR"
+            echo "effective_page=$EFFECTIVE_PAGE"
+            echo "uses_seed=$USES_SEED"
+            echo "work_dir=UniXNU/out/sheng/$OS_DIR/$CFG_DIR"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+      - name: Check out UniXNU-sheng PR 318 (Focus Pen)
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU-sheng
+          ref: refs/pull/318/merge
+          path: device
+          submodules: false
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ steps.refs.outputs.unixnu_ref }}
+          path: UniXNU
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/NativeMetal
+          ref: ${{ steps.refs.outputs.nativemetal_ref }}
+          path: NativeMetal
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/uefi-sheng
+          ref: f8cd5789f33614fabee0901fbb512b050efbaa58
+          path: uefi-sheng
+          submodules: false
+
+      - name: Overlay pen driver PRs and enable pen boot arguments
+        run: |
+          set -euo pipefail
+          cd device
+          git submodule init
+          while read -r path; do
+            case "$path" in
+              drivers/QcaBluetooth|drivers/ShengNovatekTouch|drivers/ShengHidInput) continue;;
+            esac
+            git submodule update --init --recursive -- "$path"
+          done < <(git config -f .gitmodules --get-regexp '^submodule\..*\.path$' | awk '{print $2}')
+          rm -rf drivers/QcaBluetooth drivers/ShengNovatekTouch drivers/ShengHidInput
+          git init -q drivers/ShengNovatekTouch
+          git -C drivers/ShengNovatekTouch remote add origin https://github.com/UniXNU/ShengNovatekTouch.git
+          git -C drivers/ShengNovatekTouch fetch --depth 1 origin pull/9/head:pr9
+          git -C drivers/ShengNovatekTouch checkout -q pr9
+          git init -q drivers/ShengHidInput
+          git -C drivers/ShengHidInput remote add origin https://github.com/UniXNU/ShengHidInput.git
+          git -C drivers/ShengHidInput fetch --depth 1 origin pull/12/head:pr12
+          git -C drivers/ShengHidInput checkout -q pr12
+          git init -q drivers/QcaBluetooth
+          git -C drivers/QcaBluetooth remote add origin https://github.com/UniXNU/QcaBluetooth.git
+          git -C drivers/QcaBluetooth fetch --depth 1 origin pull/13/head:pr13
+          git -C drivers/QcaBluetooth checkout -q pr13
+          git -C drivers/QcaBluetooth apply "$GITHUB_WORKSPACE/pen/qca_pr14_on_pr13.patch"
+          cd ..
+          git -C device apply "$GITHUB_WORKSPACE/pen/pr200_sheng_power.patch"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('device/board.toml')
+          s = p.read_text()
+          head = '["os_overrides"."macos-27.3-26C5035r"."payload"]'
+          i = s.index(head)
+          j = s.index('"kernel_args" = [', i)
+          k = s.index('\n', j)
+          line = s[j:k].rstrip()
+          assert '"touch=4"' in line and line.endswith(']')
+          line = line[:-1].rstrip() + ', "touch-pen=4", "touch-pen-model=2"]'
+          p.write_text(s[:j] + line + s[k:])
+          PY
+
+      - name: set original 1TB userdata geometry
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          path = Path('device/board.toml')
+          text = path.read_text()
+          text, n1 = re.subn(r'("first_lba"\s*=\s*)\d+', lambda m: f"{m.group(1)}3094592", text, count=1)
+          text, n2 = re.subn(r'("last_lba"\s*=\s*)\d+', lambda m: f"{m.group(1)}257745914", text, count=1)
+          if n1 != 1 or n2 != 1:
+              raise SystemExit(f'could not patch board.toml geometry (first={n1}, last={n2})')
+          path.write_text(text)
+          print('original userdata geometry: 3094592..257745914')
+          PY
+      - name: patch UniXNU-sheng for unixnu partition
+        id: dualpatches
+        env:
+          MACOS_PARTITION_GIB: 256
+          INPUT_DATA_GIB: 236
+        run: |
+          if ! [[ "$MACOS_PARTITION_GIB" =~ ^[0-9]+$ ]] || [ "$MACOS_PARTITION_GIB" -lt 64 ]; then
+            echo "::error::macos_partition_gib must be an integer >= 64 GiB, got '$MACOS_PARTITION_GIB'" >&2
+            exit 1
+          fi
+          args=(device --partition-gib "$MACOS_PARTITION_GIB" \
+                --report "$RUNNER_TEMP/unixnu-patch.json" \
+                --github-output "$GITHUB_OUTPUT")
+          if [ -n "$INPUT_DATA_GIB" ]; then
+            args+=(--data-gib "$INPUT_DATA_GIB")
+          fi
+          python3 tools/patch_unixnu_sheng.py "${args[@]}"
+
+      - name: select Xcode
+        run: |
+          XCODE_DEV=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
+              XCODE_DEV="$LATEST_26/Contents/Developer"
+            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
+            fi
+          fi
+          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
+
+      - name: tools
+        run: |
+          brew install dtc bison
+          # The preinstalled zstd (1.5.x) satisfies llvm@17. Do not ask brew to
+          # touch it: upgrading zstd pulls a cmake build dependency, which would
+          # force a very slow source build of cmake 4.5.1 on Intel. Likewise,
+          # llvm@17's build-only dependencies (cmake, ninja, python@3.14) are not
+          # needed to pour its bottle.
+          HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --ignore-dependencies llvm@17
+          LLVM_PREFIX=$(brew --prefix llvm@17)
+          LLD_PREFIX="$LLVM_PREFIX"
+          BISON_PREFIX=$(brew --prefix bison)
+          # The macos-26-intel runner has no modern Intel Homebrew bottles for
+          # llvm/lld/cmake/rustup, so install only bottled tools via brew and
+          # fetch/build the rest from pinned releases.
+          sudo ln -sfn "$LLVM_PREFIX" /usr/local/opt/llvm
+          sudo ln -sfn "$LLVM_PREFIX" /usr/local/opt/lld
+
+          # Mach-O symbol/section editing in llvm-objcopy needs LLVM >= 20.
+          # Homebrew has no Intel bottle for llvm>=20, so take llvm-objcopy-22
+          # from conda-forge into a small temporary environment and expose it
+          # under the names the UniXNU build scripts look for.
+          curl -fsSL --retry 4 --retry-all-errors --connect-timeout 30 \
+            https://micro.mamba.pm/api/micromamba/osx-64/latest -o /tmp/mm.tar.bz2
+          mkdir -p /tmp/mm && tar -xjf /tmp/mm.tar.bz2 -C /tmp/mm bin/micromamba
+          /tmp/mm/bin/micromamba create -y -p /tmp/llvm22 -c conda-forge llvm-tools-22=22.1.8
+          sudo tee /usr/local/bin/llvm-objcopy >/dev/null <<'OBJCOPY'
+          #!/bin/sh
+          exec /tmp/llvm22/bin/llvm-objcopy-22 "$@"
+          OBJCOPY
+          sudo chmod +x /usr/local/bin/llvm-objcopy
+          sudo ln -sf /usr/local/bin/llvm-objcopy /usr/local/opt/llvm/bin/llvm-objcopy
+
+          # ipsw: prebuilt x86_64 release (the tap formula has no Intel bottle).
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 \
+            -o /tmp/ipsw.tar.gz \
+            https://github.com/blacktop/ipsw/releases/download/v3.1.764/ipsw_3.1.764_macOS_x86_64.tar.gz
+          sudo mkdir -p /usr/local/opt/ipsw
+          sudo tar -xzf /tmp/ipsw.tar.gz -C /usr/local/opt/ipsw
+          IPSW_BIN=$(sudo find /usr/local/opt/ipsw -type f -name ipsw -print -quit)
+          [ -n "$IPSW_BIN" ] || { echo "ipsw binary not found in release archive" >&2; exit 1; }
+          sudo chmod +x "$IPSW_BIN"
+          sudo ln -sf "$IPSW_BIN" /usr/local/bin/ipsw
+
+          # mtools: build from the release tarball (no Intel bottle).
+          for url in \
+            https://ftpmirror.gnu.org/gnu/mtools/mtools-4.0.51.tar.gz \
+            https://ftp.gnu.org/gnu/mtools/mtools-4.0.51.tar.gz; do
+            curl -fsSL --retry 4 --retry-all-errors --retry-delay 5 --connect-timeout 30 --max-time 600 \
+              -o /tmp/mtools.tar.gz "$url" && break
+          done
+          file /tmp/mtools.tar.gz | grep -q gzip
+          mkdir -p /tmp/mtools
+          tar -xzf /tmp/mtools.tar.gz -C /tmp/mtools --strip-components=1
+          (cd /tmp/mtools && ./configure --prefix=/usr/local >/dev/null && \
+            make -j"$(sysctl -n hw.ncpu)" >/dev/null && sudo make install >/dev/null)
+
+          # glslang: build glslangValidator from source (no Intel bottle).
+          git clone --depth 1 --branch 16.7.0 https://github.com/KhronosGroup/glslang.git /tmp/glslang
+          cmake -S /tmp/glslang -B /tmp/glslang/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr/local/opt/glslang \
+            -DENABLE_OPT=OFF -DBUILD_TESTING=OFF
+          cmake --build /tmp/glslang/build -j "$(sysctl -n hw.ncpu)"
+          sudo /usr/local/bin/cmake --install /tmp/glslang/build
+          sudo ln -sf /usr/local/opt/glslang/bin/glslangValidator /usr/local/bin/glslangValidator
+          # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
+          {
+            echo "$HOME/.cargo/bin"
+            echo "$BISON_PREFIX/bin"
+          } >> "$GITHUB_PATH"
+          TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
+          mkdir -p "$TOOLCHAIN_DIR"
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
+          done
+          ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          ln -sf /usr/local/bin/llvm-objcopy "$TOOLCHAIN_DIR/llvm-objcopy"
+          echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
+          echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+          echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+
+          RUST_CHANNEL="stable"
+          if [ -f "NativeMetal/rust-toolchain.toml" ]; then
+            PARSED=$(python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+          tc = tomllib.loads(Path('NativeMetal/rust-toolchain.toml').read_text()).get('toolchain', {})
+          print(tc.get('channel', 'stable'))
+          PY
+            )
+            [ -n "$PARSED" ] && RUST_CHANNEL="$PARSED"
+          fi
+          rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
+          rustup default "$RUST_CHANNEL"
+
+          # Fail fast, naming the tool, before building.
+          ok=1
+          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
+                   mformat mcopy ipsw unifdef zstd; do
+            command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
+          done
+          for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            [ -x "$TOOLCHAIN_DIR/$t" ] || { echo "missing LLVM tool: $t"; ok=0; }
+          done
+          [ "$ok" = 1 ]
+
+      - name: platform seed
+        id: seed-key
+        env:
+          INPUT_SEED: ''
+          SECRET_SEED: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          INPUT_DATA_GIB: ${{ steps.dualpatches.outputs.data_gib }}
+        run: |
+          SEED="${INPUT_SEED:-${SECRET_SEED:-00000001}}"
+          if ! [[ "$SEED" =~ ^[0-9a-fA-F]{8}$ ]]; then
+            echo "unique_chip_id / UNIXNU_UNIQUE_CHIP_ID must be 8 hex digits, got '$SEED'" >&2
+            exit 1
+          fi
+          if [ -n "$INPUT_DATA_GIB" ] && ! [[ "$INPUT_DATA_GIB" =~ ^[1-9][0-9]*$ ]]; then
+            echo "data_size_gib must be a positive integer GiB, got '$INPUT_DATA_GIB'" >&2
+            exit 1
+          fi
+          if [ -z "$INPUT_SEED" ] && [ -z "$SECRET_SEED" ]; then
+            echo "::notice::Using public default platform seed 00000001 (aks-data-identity=2 generates a unique AKS identity per device on first boot)."
+          fi
+          python3 - "$SEED" <<'PY'
+          import hashlib, os, sys
+          seed = sys.argv[1].lower()
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write('seed=' + seed + '\n')
+              out.write('key=data-seed-v3-' + hashlib.sha256(seed.encode()).hexdigest()[:16] + '\n')
+          PY
+
+      - uses: actions/cache@v4
+        if: false
+        with:
+          path: UniXNU/.cache/apple-auth-deps
+          key: apple-auth-deps-v0.1.3-mbedtls-3.6.2-${{ hashFiles('UniXNU/scripts/apple-auth-compat/anisetted/apple-auth-store-v1-md.patch') }}-macos
+
+      - uses: actions/cache/restore@v4
+        id: data-cache
+        if: steps.refs.outputs.uses_seed == 'true'
+        with:
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
+            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
+          key: ${{ steps.seed-key.outputs.key }}-macos-${{ steps.refs.outputs.effective_page }}-${{ steps.dualpatches.outputs.partition_gib }}gi-${{ steps.dualpatches.outputs.data_gib }}d
+
+      - name: restore preserved Data seed from repo
+        if: false
+        run: |
+          mkdir -p "${{ steps.refs.outputs.work_dir }}/runtime"
+          cp pen/data.dbr "${{ steps.refs.outputs.work_dir }}/runtime/data.dbr"
+          cp pen/inputs.json "${{ steps.refs.outputs.work_dir }}/runtime/inputs.json"
+
+      - name: prepare preserved Data seed
+        if: steps.refs.outputs.uses_seed == 'true'
+        env:
+          INIT_DATA: true
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, urllib.request
+          inputs = json.loads(pathlib.Path(os.environ['GITHUB_EVENT_PATH']).read_text()).get('inputs', {})
+          path = pathlib.Path(os.environ['WORK_DIR']) / 'runtime/data.dbr'
+          url = (inputs.get('data_seed_url') or '').strip()
+          digest = (inputs.get('data_seed_sha256') or '').strip().lower()
+          if url:
+              print('::add-mask::' + url)
+              if not url.startswith('https://') or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
+                  raise SystemExit('A seed URL requires HTTPS and its SHA-256')
+              with urllib.request.urlopen(url, timeout=120) as source:
+                  data = source.read(64 * 1024 * 1024 + 1)
+              if len(data) > 64 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != digest:
+                  raise SystemExit('Seed size or SHA-256 mismatch')
+              if path.exists() and path.read_bytes() != data:
+                  raise SystemExit('Saved seed differs; preserve and inspect it instead of replacing this installation')
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_bytes(data)
+          if not path.is_file() and os.environ['INIT_DATA'] != 'true':
+              raise SystemExit('No saved seed. Supply the ORIGINAL seed for an existing installation, or select init_data for a FIRST installation')
+          PY
+
+      - name: package
+        working-directory: device
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ steps.seed-key.outputs.seed }}
+          UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+          UNIXNU_DATA_GIB: ${{ steps.dualpatches.outputs.data_gib }}
+          GITHUB_TOKEN: ${{ github.token }}
+          INIT_DATA: true
+          OS_PROFILE: macos
+          PAGE_SIZE: ${{ steps.refs.outputs.effective_page }}
+          RAM_TARGET: 16gb
+          USES_SEED: ${{ steps.refs.outputs.uses_seed }}
+        run: |
+          if [ -z "$UNIXNU_LAB_PASSWORD" ]; then
+            export UNIXNU_LAB_PASSWORD="password"
+            echo "::warning::UNIXNU_LAB_PASSWORD is not set; using public default password 'password' for user 'unixnu'. Change it after first login!"
+          fi
+          args=(
+            --os "$OS_PROFILE"
+            --page-size "$PAGE_SIZE"
+            --ram "$RAM_TARGET"
+            --gpu-backend native
+            --unixnu ../UniXNU
+            --uefi ../uefi-sheng
+          )
+          if [ "$USES_SEED" = true ] && [ "$INIT_DATA" = true ]; then
+            args+=(--init-data)
+          fi
+          scripts/package.sh "${args[@]}"
+
+      - uses: actions/cache/save@v4
+        if: always() && steps.refs.outputs.uses_seed == 'true' && steps.data-cache.outputs.cache-hit != 'true' && hashFiles(format('{0}/runtime/data.dbr', steps.refs.outputs.work_dir)) != ''
+        with:
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
+            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
+          key: ${{ steps.seed-key.outputs.key }}-macos-${{ steps.refs.outputs.effective_page }}-${{ steps.dualpatches.outputs.partition_gib }}gi-${{ steps.dualpatches.outputs.data_gib }}d
+
+      - name: installation seed backup
+        if: always() && steps.refs.outputs.uses_seed == 'true' && hashFiles(format('{0}/runtime/data.dbr', steps.refs.outputs.work_dir)) != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: installation-seed-macos-${{ steps.refs.outputs.effective_page }}
+          retention-days: 1
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
+            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
+
+      - name: images
+        uses: actions/upload-artifact@v4
+        with:
+          name: images-macos-${{ steps.refs.outputs.effective_page }}-16gb
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/boot/boot*.img
+            ${{ steps.refs.outputs.work_dir }}/payload/payload.img
+            ${{ steps.refs.outputs.work_dir }}/kernel/kernel.macho
+            ${{ steps.refs.outputs.work_dir }}/package.manifest.json
+
+      - name: build dual-boot boot images
+        id: dualboot
+        env:
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+          PATCH_REPORT: ${{ runner.temp }}/unixnu-patch.json
+        run: |
+          STOCK_BOOT="device/.cache/firmware/sheng/porting-inputs/boot.img"
+          if [ ! -f "$STOCK_BOOT" ]; then
+            STOCK_BOOT=$(find device/.cache/firmware -name boot.img -print -quit 2>/dev/null || true)
+          fi
+          [ -f "$STOCK_BOOT" ] || { echo "stock boot.img not found under device/.cache/firmware" >&2; exit 1; }
+          LLVM_BIN="/usr/local/opt/llvm/bin"
+          make -C . selector LLVM_BIN="$LLVM_BIN" AARCH64_CC="$LLVM_BIN/clang"
+          python3 tools/build_dualboot_images.py \
+            --boot-dir "$WORK_DIR/boot" \
+            --stock-boot "$STOCK_BOOT" \
+            --selector firmware/selector/build/selector.bin \
+            --output-dir dualboot-images \
+            --patch-report "$PATCH_REPORT"
+
+      - name: dual-boot images
+        uses: actions/upload-artifact@v4
+        with:
+          name: dualboot-images-macos-${{ steps.refs.outputs.effective_page }}-16gb
+          retention-days: 1
+          if-no-files-found: error
+          path: dualboot-images/
+
