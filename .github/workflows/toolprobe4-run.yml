@@ -1,0 +1,36 @@
+name: tool-probe4
+on:
+  push:
+    paths:
+      - .github/workflows/toolprobe4-run.yml
+jobs:
+  probe:
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: build and test conda llvm-objcopy-22
+        run: |
+          {
+            set -e
+            echo "uname: $(uname -a)"
+            curl -fsSL --retry 4 --retry-all-errors --connect-timeout 30 \
+              https://micro.mamba.pm/api/micromamba/osx-64/latest -o /tmp/mm.tar.bz2
+            mkdir -p /tmp/mm && tar -xjf /tmp/mm.tar.bz2 -C /tmp/mm bin/micromamba
+            /tmp/mm/bin/micromamba --version
+            /tmp/mm/bin/micromamba create -y -p /tmp/llvm22 -c conda-forge llvm-tools-22=22.1.8
+            OBJ=/tmp/llvm22/bin/llvm-objcopy
+            "$OBJ" --version | head -3
+            printf 'static int f(void) __attribute__((constructor));\nstatic int f(void){return 0;}\nint g(void){return f();}\n' > /tmp/t.c
+            clang -c /tmp/t.c -o /tmp/t.o
+            set +e
+            "$OBJ" --globalize-symbol=_f /tmp/t.o /tmp/t2.o; echo "globalize_rc=$?"
+            "$OBJ" --remove-section=__DATA,__mod_init_func /tmp/t.o /tmp/t3.o; echo "remove_rc=$?"
+            "$OBJ" --redefine-sym _f=_h /tmp/t.o /tmp/t4.o; echo "redefine_rc=$?"
+            set -e
+          } > /tmp/probe4.txt 2>&1 || true
+          cat /tmp/probe4.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probe4-result
+          path: /tmp/probe4.txt
