@@ -1,0 +1,19 @@
+name: runner-probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15, macos-14]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Probe runner
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun --show-sdk-path --sdk macosx
+          xcrun --show-sdk-path --sdk iphoneos
